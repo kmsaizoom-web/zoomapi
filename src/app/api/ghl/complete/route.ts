@@ -127,6 +127,10 @@ export async function GET(req: Request) {
         // GHL slow or failed: continue with the form name
       }
     }
+    console.log("=== NAME DEBUG ===");
+console.log("phoneRaw:", phoneRaw);
+console.log("ghlDisplayName:", JSON.stringify(ghlDisplayName));
+console.log("zoomNameFromForm:", JSON.stringify(zoomNameFromForm));
     const display = pickDisplayName(ghlDisplayName, zoomNameFromForm);
     const [firstRaw, ...restParts] = display.split(/\s+/);
     const firstNameForZoom = sanitizeName(firstRaw) || "Guest";
