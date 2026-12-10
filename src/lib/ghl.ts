@@ -373,5 +373,26 @@ export async function getLocationCustomValues(): Promise<Record<string, string>>
   } catch (e) {
     console.log("Custom values error:", String(e));
   }
+
+  // ============================================================
+// 用 PIT 拿完整 contact（包含 custom fields）
+// ============================================================
+export async function getFullContactById(contactId: string): Promise<GhlContact | null> {
+  const token = process.env.GHL_PIT_TOKEN_CONTACTS;
+  if (!token) return null;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+    Version: "2021-07-28",
+  };
+  try {
+    const r = await fetch(`https://services.leadconnectorhq.com/contacts/${contactId}`, { headers });
+    if (!r.ok) return null;
+    const data = await r.json();
+    return data.contact || data;
+  } catch {
+    return null;
+  }
+}
   return result;
 }
