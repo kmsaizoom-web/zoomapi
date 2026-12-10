@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 import { NextResponse } from "next/server";
-import { findContactByPhone, extractZoomDisplayName, getCustomFieldIdByKey } from "@/lib/ghl";
+import { findContactByPhone, extractZoomDisplayName, getCustomFieldIdByKey, getFullContactById } from "@/lib/ghl";
 import { listWebinarOccurrences, registerZoomRegistrantSmart } from "@/lib/zoom";
 type OccurrenceView = { webinarId: string; occurrenceId: string; startsAtIso: string };
 const ALWAYS_ALIAS_EMAIL = (process.env.ALWAYS_ALIAS_EMAIL || "").toLowerCase() === "true";
@@ -100,35 +100,31 @@ export async function GET(req: Request) {
     let contact: any = null;
     if (phoneRaw) {
       try {
-        contact = await withTimeout(findContactByPhone(phoneRaw), 8000); // 加大 timeout
+        contact = await withTimeout(findContactByPhone(phoneRaw), 8000);
         if (contact) {
           contactId = contact.id;
+          // 用 ID 拿完整 contact（包含 custom fields）
+          const fullContact = await getFullContactById(contact.id);
+          const contactToUse = fullContact || contact;
           try {
-            ghlDisplayName = (await extractZoomDisplayName(contact))?.trim() || "";
+            ghlDisplayName = (await extractZoomDisplayName(contactToUse))?.trim() || "";
           } catch {
             ghlDisplayName = "";
           }
           phoneForZoom = (contact.phone || phoneRaw).trim();
           realEmail = (contact.email || "").trim();
+          console.log("fullContact custom fields length:", (fullContact?.customField || fullContact?.customFields || []).length);
         }
       } catch (e) {
-        console.log("findContactByPhone error:", String(e));
+        console.log("findContact error:", String(e));
       }
     }
 
-    // === DEBUG ===
     console.log("=== NAME DEBUG ===");
     console.log("phoneRaw:", phoneRaw);
     console.log("ghlDisplayName:", JSON.stringify(ghlDisplayName));
     console.log("zoomNameFromForm:", JSON.stringify(zoomNameFromForm));
     console.log("contact found:", !!contact);
-    if (contact) {
-      console.log("contact.id:", contact.id);
-      console.log("contact.phone:", contact.phone);
-    }
-    const fieldId = await getCustomFieldIdByKey("contact.zoom_display_name");
-    console.log("zoom_display_name fieldId:", fieldId);
-    // === DEBUG END ===
 
     const display = pickDisplayName(ghlDisplayName, zoomNameFromForm);
     const [firstRaw, ...restParts] = display.split(/\s+/);
