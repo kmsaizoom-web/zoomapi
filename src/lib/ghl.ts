@@ -119,8 +119,13 @@ function buildPhoneSearchVariants(raw: string): string[] {
   const digits = raw.replace(/\D/g, "");
   const cands: string[] = [e164];
   if (e164.startsWith("+")) cands.push(e164.slice(1));
-  if (digits && digits !== e164.replace(/\D/g, "")) cands.push(digits);
-  if (/^\d{8}$/.test(digits)) cands.push(`852${digits}`);
+  if (digits) cands.push(digits);
+  if (/^\d{8}$/.test(digits)) {
+    cands.push(`852${digits}`);
+    cands.push(`+852${digits}`);
+    // 加入有空格的格式
+    cands.push(digits.slice(0, 4) + " " + digits.slice(4));
+  }
   return unique(cands).filter(Boolean);
 }
 
