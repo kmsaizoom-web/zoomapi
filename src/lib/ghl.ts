@@ -134,6 +134,7 @@ async function findByCorePhoneStrict(targetRaw: string): Promise<GhlContact | nu
   if (!normalizedTarget) return null;
 
   const queries = buildPhoneSearchVariants(targetRaw);
+  console.log("PHONE SEARCH queries:", queries);
   const limitPerPage = 25;
   const maxPagesPerQuery = 2;
 
@@ -141,11 +142,13 @@ async function findByCorePhoneStrict(targetRaw: string): Promise<GhlContact | nu
     for (let page = 1; page <= maxPagesPerQuery; page++) {
       const data = await ghlGet("/v1/contacts/", { query: q, limit: limitPerPage, page });
       const arr = pickContactsArray(data);
+      console.log(`Query "${q}" page ${page} returned ${arr.length} contacts`);
       if (!arr.length) break;
 
       for (const c of arr) {
         const phone = typeof c.phone === "string" ? c.phone : "";
         const norm = phone ? normalizeToE164HK(phone) : "";
+        console.log("  candidate phone:", phone, "->", norm);
         if (norm && norm === normalizedTarget) return c;
       }
       if (arr.length < limitPerPage) break;
