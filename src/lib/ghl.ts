@@ -121,7 +121,6 @@ function buildPhoneSearchVariants(raw: string): string[] {
   if (e164.startsWith("+")) cands.push(e164.slice(1));
   if (digits) cands.push(digits);
 
-  // 處理 8 位本地號碼
   let local8 = "";
   if (/^\d{8}$/.test(digits)) local8 = digits;
   else if (/^852\d{8}$/.test(digits)) local8 = digits.slice(3);
@@ -296,9 +295,6 @@ export async function findContactsByCustomPhone(fieldKey: string, phoneRaw: stri
   return [...map.values()];
 }
 
-// ============================================================
-// [出席計時] 拉有指定 tag 的所有 contact
-// ============================================================
 export async function getContactsByTag(tag: string): Promise<GhlContact[]> {
   const all: GhlContact[] = [];
   let page = 1;
@@ -318,9 +314,6 @@ export async function getContactsByTag(tag: string): Promise<GhlContact[]> {
   return [...map.values()];
 }
 
-// ============================================================
-// [出席計時] 讀取 contact 某個自訂欄位現有值
-// ============================================================
 export async function getContactCustomFieldValue(contactId: string, fieldKey: string): Promise<string> {
   const token = reqEnv("GHL_API_KEY");
   const fieldId = await getCustomFieldIdByKey(fieldKey);
@@ -342,9 +335,6 @@ export async function getContactCustomFieldValue(contactId: string, fieldKey: st
   return "";
 }
 
-// ============================================================
-// [出席計時] 讀取 location custom values（用 Private Integration Token）
-// ============================================================
 export async function getLocationCustomValues(): Promise<Record<string, string>> {
   const token = process.env.GHL_PIT_TOKEN;
   const locationId = process.env.GHL_LOCATION_ID;
@@ -373,8 +363,10 @@ export async function getLocationCustomValues(): Promise<Record<string, string>>
   } catch (e) {
     console.log("Custom values error:", String(e));
   }
+  return result;
+}
 
-  // ============================================================
+// ============================================================
 // 用 PIT 拿完整 contact（包含 custom fields）
 // ============================================================
 export async function getFullContactById(contactId: string): Promise<GhlContact | null> {
@@ -393,6 +385,4 @@ export async function getFullContactById(contactId: string): Promise<GhlContact 
   } catch {
     return null;
   }
-}
-  return result;
 }
