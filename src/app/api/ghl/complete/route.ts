@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 import { NextResponse } from "next/server";
-import { findContactByPhone, extractZoomDisplayName, getCustomFieldIdByKey, getFullContactById } from "@/lib/ghl";
+import { findContactByPhone, extractZoomDisplayName, getFullContactById } from "@/lib/ghl";
 import { listWebinarOccurrences, registerZoomRegistrantSmart } from "@/lib/zoom";
 type OccurrenceView = { webinarId: string; occurrenceId: string; startsAtIso: string };
 const ALWAYS_ALIAS_EMAIL = (process.env.ALWAYS_ALIAS_EMAIL || "").toLowerCase() === "true";
@@ -103,7 +103,6 @@ export async function GET(req: Request) {
         contact = await withTimeout(findContactByPhone(phoneRaw), 8000);
         if (contact) {
           contactId = contact.id;
-          // 用 ID 拿完整 contact（包含 custom fields）
           const fullContact = await getFullContactById(contact.id);
           const contactToUse = fullContact || contact;
           try {
