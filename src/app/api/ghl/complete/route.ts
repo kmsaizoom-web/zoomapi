@@ -100,7 +100,7 @@ export async function GET(req: Request) {
     let contact: any = null;
     if (phoneRaw) {
       try {
-        contact = await withTimeout(findContactByPhone(phoneRaw), 3000);
+        contact = await withTimeout(findContactByPhone(phoneRaw), 8000); // 加大 timeout
         if (contact) {
           contactId = contact.id;
           try {
@@ -111,21 +111,20 @@ export async function GET(req: Request) {
           phoneForZoom = (contact.phone || phoneRaw).trim();
           realEmail = (contact.email || "").trim();
         }
-      } catch {
-        // GHL slow or failed
+      } catch (e) {
+        console.log("findContactByPhone error:", String(e));
       }
     }
 
-    // === DEBUG START ===
+    // === DEBUG ===
     console.log("=== NAME DEBUG ===");
     console.log("phoneRaw:", phoneRaw);
     console.log("ghlDisplayName:", JSON.stringify(ghlDisplayName));
     console.log("zoomNameFromForm:", JSON.stringify(zoomNameFromForm));
+    console.log("contact found:", !!contact);
     if (contact) {
       console.log("contact.id:", contact.id);
-      console.log("customField length:", (contact.customField || contact.customFields || []).length);
-    } else {
-      console.log("contact: null");
+      console.log("contact.phone:", contact.phone);
     }
     const fieldId = await getCustomFieldIdByKey("contact.zoom_display_name");
     console.log("zoom_display_name fieldId:", fieldId);
