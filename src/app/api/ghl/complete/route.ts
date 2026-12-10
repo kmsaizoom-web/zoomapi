@@ -1,374 +1,141 @@
-// Helpers to fetch a GHL contact strictly by core contact.phone (HK-friendly normalization)
-// and to read the custom field {{ contact.zoom_display_name }} as the display name.
-
-type Json = Record<string, unknown>;
-
-export interface GhlCustomKV {
-  id: string;
-  value: unknown;
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const revalidate = 0;
+import { NextResponse } from "next/server";
+import { findContactByPhone, extractZoomDisplayName, getFullContactById } from "@/lib/ghl";
+import { listWebinarOccurrences, registerZoomRegistrantSmart } from "@/lib/zoom";
+type OccurrenceView = { webinarId: string; occurrenceId: string; startsAtIso: string };
+const ALWAYS_ALIAS_EMAIL = (process.env.ALWAYS_ALIAS_EMAIL || "").toLowerCase() === "true";
+const EMPTY_LAST_NAME = "\u200B";
+function parseSession(s: string) {
+  const [w, occ] = (s || "").split("|");
+  return { webinarId: (w || "").trim(), occurrenceId: ((occ || "").trim() || null) };
 }
-export interface GhlContact {
-  id: string;
-  firstName?: string | null;
-  lastName?: string | null;
-  email?: string | null;
-  phone?: string | null;
-  customField?: GhlCustomKV[];
-  customFields?: GhlCustomKV[];
-  tags?: string[];
-  [k: string]: unknown;
+async function pickNearest(webinarId: string): Promise<string | null> {
+  const occs: OccurrenceView[] = await listWebinarOccurrences(webinarId);
+  const now = Date.now();
+  const f = occs
+    .map(o => ({ id: o.occurrenceId, t: Date.parse(o.startsAtIso) }))
+    .filter(o => o.t > now)
+    .sort((a, b) => a.t - b.t);
+  return f[0]?.id ?? null;
 }
-interface ContactsShape {
-  contacts?: GhlContact[];
-  items?: GhlContact[];
-  data?: GhlContact[];
-  [k: string]: unknown;
-}
-
-const REQUIRED_ENV = ["GHL_API_KEY"] as const;
-function reqEnv(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`Missing required env ${name}`);
-  return v;
-}
-
-const DEFAULT_BASES = [
-  process.env.GHL_BASE_URL?.replace(/\/+$/, "") || "https://rest.gohighlevel.com",
-  "https://services.leadconnectorhq.com",
-] as const;
-
-function toQuery(params: Record<string, string | number | undefined>): string {
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null) sp.set(k, String(v));
+function tinyHash(input: string): string {
+  let h = (2166136261 >>> 0);
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
   }
-  const s = sp.toString();
-  return s ? `?${s}` : "";
+  return (h >>> 0).toString(16).slice(0, 6);
 }
-
-async function ghlGet(path: string, params: Record<string, string | number | undefined>): Promise<Json> {
-  const token = reqEnv("GHL_API_KEY");
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/json",
-  };
-  const qs = toQuery(params);
-  const errors: string[] = [];
-
-  for (const base of DEFAULT_BASES) {
-    const url = `${base}${path}${qs}`;
-    try {
-      const r = await fetch(url, { headers, cache: "no-store" });
-      const text = await r.text();
-      if (r.ok) {
-        if (!text) return {};
-        try { return JSON.parse(text) as Json; }
-        catch { return { _raw_text: text } as Json; }
-      } else {
-        if (r.status === 429) {
-          const ra = r.headers.get("Retry-After");
-          if (ra) {
-            const ms = Math.max(0, Number(ra) * 1000);
-            if (ms) await new Promise(res => setTimeout(res, ms));
-          }
-        }
-        errors.push(`${base} -> ${r.status} ${text || ""}`);
-      }
-    } catch (e) {
-      errors.push(`${base} -> ${String(e)}`);
-    }
-  }
-  throw new Error(`All GHL bases failed for ${path}${qs}\n${errors.join("\n")}`);
+function aliasEmailFor(phoneMaybe?: string, contactId?: string, nameVariant?: string) {
+  const base =
+    (phoneMaybe ? String(phoneMaybe).replace(/\D/g, "") : "") ||
+    (contactId || "") ||
+    String(Math.floor(Math.random() * 1e9));
+  const suf = nameVariant && nameVariant.trim() ? `-${tinyHash(nameVariant.trim())}` : "";
+  return `noemail+${base}${suf}@example.com`;
 }
-
-function pickContactsArray(data: Json): GhlContact[] {
-  const d = data as ContactsShape;
-  if (Array.isArray(d.contacts)) return d.contacts;
-  if (Array.isArray(d.items)) return d.items;
-  if (Array.isArray(d.data)) return d.data;
-  for (const v of Object.values(d)) {
-    if (Array.isArray(v) && v.length && typeof v[0] === "object") return v as GhlContact[];
-  }
-  return [];
+function sanitizeName(s: string, max = 96) {
+  let x = (s || "").normalize("NFKC");
+  x = x.replace(/^["'“”‘’\-–—\s]+|["'“”‘’\-–—\s]+$/g, "");
+  x = x.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
+  x = x.replace(/\+?\d[\d\s\-()]{6,}/g, " ");
+  x = x.split("@")[0].split("#")[0].split("|")[0];
+  try { x = x.replace(/\p{Extended_Pictographic}/gu, ""); } catch {}
+  x = x.replace(/[^\p{L}\p{N}\s\-'.]/gu, " ").replace(/\s+/g, " ").trim();
+  if (x.length > max) x = x.slice(0, max);
+  return x;
 }
-
-function normalizeToE164HK(input: string): string {
-  let s = (input || "").trim();
-  if (!s) return s;
-  if (s.startsWith("00")) s = `+${s.slice(2)}`;
-  if (s.startsWith("+")) return s.replace(/[^\d+]/g, "");
-  const digits = s.replace(/\D/g, "");
-  if (!digits) return s;
-  if (/^\d{8}$/.test(digits)) return `+852${digits}`;
-  if (/^852\d{8}$/.test(digits)) return `+${digits}`;
-  return `+${digits}`;
-}
-
-function unique<T>(arr: T[]): T[] {
-  const seen = new Set<string>();
-  const out: T[] = [];
-  for (const v of arr) {
-    const k = JSON.stringify(v);
-    if (!seen.has(k)) { seen.add(k); out.push(v); }
-  }
-  return out;
-}
-
-function buildPhoneSearchVariants(raw: string): string[] {
-  const e164 = normalizeToE164HK(raw);
-  const digits = raw.replace(/\D/g, "");
-  const cands: string[] = [e164];
-  if (e164.startsWith("+")) cands.push(e164.slice(1));
-  if (digits) cands.push(digits);
-
-  let local8 = "";
-  if (/^\d{8}$/.test(digits)) local8 = digits;
-  else if (/^852\d{8}$/.test(digits)) local8 = digits.slice(3);
-
-  if (local8) {
-    cands.push(local8);
-    cands.push(`852${local8}`);
-    cands.push(`+852${local8}`);
-    cands.push(local8.slice(0, 4) + " " + local8.slice(4));
-  }
-  return unique(cands).filter(Boolean);
-}
-
-async function findByCorePhoneStrict(targetRaw: string): Promise<GhlContact | null> {
-  const normalizedTarget = normalizeToE164HK(targetRaw);
-  if (!normalizedTarget) return null;
-
-  const token = process.env.GHL_PIT_TOKEN_CONTACTS;
-  if (!token) return null;
-
-  const queries = buildPhoneSearchVariants(targetRaw);
-  const locationId = process.env.GHL_LOCATION_ID;
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/json",
-    Version: "2021-07-28",
-  };
-
-  for (const q of queries) {
-    try {
-      const url = `https://services.leadconnectorhq.com/contacts/?locationId=${locationId}&query=${encodeURIComponent(q)}&limit=20`;
-      const r = await fetch(url, { headers });
-      if (!r.ok) continue;
-      const data = await r.json();
-      const arr = data.contacts || [];
-
-      for (const c of arr) {
-        const phone = typeof c.phone === "string" ? c.phone : "";
-        const norm = phone ? normalizeToE164HK(phone) : "";
-        if (norm && norm === normalizedTarget) return c;
-      }
-    } catch {}
-  }
-  return null;
-}
-
-export async function findContactByPhone(phoneRaw: string): Promise<GhlContact | null> {
-  if (!phoneRaw || !phoneRaw.trim()) return null;
-  try { return await findByCorePhoneStrict(phoneRaw.trim()); } catch { return null; }
-}
-
-const cfKeyToIdCache = new Map<string, string | null>();
-
-export async function getCustomFieldIdByKey(fieldKey: string): Promise<string | null> {
-  if (cfKeyToIdCache.has(fieldKey)) return cfKeyToIdCache.get(fieldKey)!;
-
-  const token = process.env.GHL_PIT_TOKEN_CONTACTS;
-  if (!token) return null;
-
-  const locationId = process.env.GHL_LOCATION_ID;
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/json",
-    Version: "2021-07-28",
-  };
-
-  try {
-    const url = `https://services.leadconnectorhq.com/locations/${locationId}/customFields`;
-    const r = await fetch(url, { headers });
-    if (!r.ok) return null;
-    const data = await r.json();
-    const arr = data.customFields || data.fields || [];
-    for (const f of arr) {
-      const key = (f.fieldKey || f.name || "").toString();
-      if (key === fieldKey || key === fieldKey.replace("contact.", "")) {
-        const id = f.id || null;
-        cfKeyToIdCache.set(fieldKey, id);
-        return id;
-      }
-    }
-  } catch {}
-  cfKeyToIdCache.set(fieldKey, null);
-  return null;
-}
-
-function valueToString(val: unknown): string {
-  if (val == null) return "";
-  if (typeof val === "string") return val;
-  if (typeof val === "number" || typeof val === "boolean") return String(val);
-  if (Array.isArray(val)) return val.map(valueToString).join(" ");
-  if (typeof val === "object") {
-    const obj = val as Record<string, unknown>;
-    for (const key of ["label", "value", "name", "title"]) {
-      if (typeof obj[key] === "string") return String(obj[key]);
-    }
-    try { return JSON.stringify(val); } catch { return ""; }
-  }
-  return "";
-}
-
-export async function extractZoomDisplayName(contact: GhlContact): Promise<string | null> {
-  const key = "contact.zoom_display_name";
-  const id = await getCustomFieldIdByKey(key);
-  const bags: (GhlCustomKV[] | undefined)[] = [contact.customField, contact.customFields];
-
-  if (id) {
-    for (const arr of bags) {
-      if (!Array.isArray(arr)) continue;
-      for (const cf of arr) {
-        if (cf?.id === id) {
-          const v = valueToString(cf.value).trim();
-          if (v) return v;
-        }
-      }
-    }
-  }
-  return null;
-}
-
-export async function updateContactCustomField(contactId: string, fieldKey: string, value: string | number): Promise<boolean> {
-  const token = reqEnv("GHL_API_KEY");
-  const fieldId = await getCustomFieldIdByKey(fieldKey);
-  if (!fieldId) return false;
-
-  const body = { customField: [{ id: fieldId, value: String(value) }] };
-  for (const base of DEFAULT_BASES) {
-    try {
-      const r = await fetch(`${base}/v1/contacts/${contactId}`, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) return true;
-    } catch {}
-  }
+function looksLikePlaceholder(v: string) {
+  const s = (v ?? "").trim();
+  if (!s) return true;
+  if (/^\{\{.*\}\}$/.test(s)) return true;
+  if (/^(null|undefined|na|n\/a)$/i.test(s)) return true;
   return false;
 }
-
-export async function findContactsByCustomPhone(fieldKey: string, phoneRaw: string): Promise<GhlContact[]> {
-  const target = normalizeToE164HK(phoneRaw);
-  if (!target) return [];
-  const fieldId = await getCustomFieldIdByKey(fieldKey);
-  if (!fieldId) return [];
-
-  const found: GhlContact[] = [];
-  const queries = buildPhoneSearchVariants(phoneRaw);
-  for (const q of queries) {
-    const data = await ghlGet("/v1/contacts/", { query: q, limit: 50, page: 1 });
-    const arr = pickContactsArray(data);
-    for (const c of arr) {
-      const fields = (c.customField || c.customFields || []) as GhlCustomKV[];
-      const hit = fields.find(f => f.id === fieldId);
-      const val = hit ? normalizeToE164HK(String(hit.value || "")) : "";
-      if (val && val === target) found.push(c);
-    }
+function pickDisplayName(ghlName?: string | null, formName?: string | null) {
+  const c1 = sanitizeName((ghlName ?? "").trim());
+  if (c1) return c1;
+  const rawForm = (formName ?? "").trim();
+  if (!looksLikePlaceholder(rawForm)) {
+    const c2 = sanitizeName(rawForm);
+    if (c2) return c2;
   }
-  const map = new Map<string, GhlContact>();
-  for (const c of found) if (c.id) map.set(c.id, c);
-  return [...map.values()];
+  return "Guest";
 }
-
-export async function getContactsByTag(tag: string): Promise<GhlContact[]> {
-  const all: GhlContact[] = [];
-  let page = 1;
-  for (let i = 0; i < 50; i++) {
-    const data = await ghlGet("/v1/contacts/", { query: tag, limit: 100, page });
-    const arr = pickContactsArray(data);
-    const filtered = arr.filter((c: any) => {
-      const tags = (c.tags || []).map((t: string) => String(t).toLowerCase());
-      return tags.includes(tag.toLowerCase());
-    });
-    all.push(...filtered);
-    if (arr.length < 100) break;
-    page++;
-  }
-  const map = new Map<string, GhlContact>();
-  for (const c of all) if (c.id) map.set(c.id, c);
-  return [...map.values()];
+function fallbackJoinUrl(webinarId: string) {
+  return `https://zoom.us/w/${encodeURIComponent(webinarId)}`;
 }
-
-export async function getContactCustomFieldValue(contactId: string, fieldKey: string): Promise<string> {
-  const token = reqEnv("GHL_API_KEY");
-  const fieldId = await getCustomFieldIdByKey(fieldKey);
-  if (!fieldId) return "";
-
-  for (const base of DEFAULT_BASES) {
-    try {
-      const r = await fetch(`${base}/v1/contacts/${contactId}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-      });
-      if (!r.ok) continue;
-      const data = await r.json();
-      const contact = data.contact || data;
-      const fields = (contact.customField || contact.customFields || []) as Array<{ id?: string; value?: unknown }>;
-      const hit = fields.find(f => f.id === fieldId);
-      return String(hit?.value ?? "");
-    } catch {}
-  }
-  return "";
-}
-
-export async function getLocationCustomValues(): Promise<Record<string, string>> {
-  const token = process.env.GHL_PIT_TOKEN;
-  const locationId = process.env.GHL_LOCATION_ID;
-  if (!token || !locationId) return {};
-
-  const result: Record<string, string> = {};
-  const url = `https://services.leadconnectorhq.com/locations/${locationId}/customValues`;
-
+async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    t = setTimeout(() => reject(new Error("timeout")), ms);
+  });
   try {
-    const r = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        Version: "2023-02-21",
-      },
-    });
-    if (!r.ok) return result;
-
-    const data = await r.json();
-    const arr = data.customValues || [];
-    for (const item of arr) {
-      const key = String(item.name || "").trim();
-      const val = String(item.value || "").trim();
-      if (key) result[key] = val;
-    }
-  } catch {}
-  return result;
+    return await Promise.race([p, timeout]);
+  } finally {
+    if (t) clearTimeout(t);
+  }
 }
-
-export async function getFullContactById(contactId: string): Promise<GhlContact | null> {
-  const token = process.env.GHL_PIT_TOKEN_CONTACTS;
-  if (!token) return null;
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/json",
-    Version: "2021-07-28",
-  };
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const session = (searchParams.get("session") || "").trim();
+  const phoneRaw = (searchParams.get("phone") || "").trim();
+  const zoomNameFromForm = (searchParams.get("zoomName") || "").trim();
+  const { webinarId, occurrenceId } = parseSession(session);
+  if (!webinarId) {
+    return NextResponse.json({ ok: false, error: "Invalid 'session' format." }, { status: 400 });
+  }
+  const goFallback = () => NextResponse.redirect(fallbackJoinUrl(webinarId), { status: 302 });
   try {
-    const r = await fetch(`https://services.leadconnectorhq.com/contacts/${contactId}`, { headers });
-    if (!r.ok) return null;
-    const data = await r.json();
-    return data.contact || data;
+    const occ = (!occurrenceId || occurrenceId === "auto")
+      ? await withTimeout(pickNearest(webinarId), 4000)
+      : occurrenceId;
+    if (!occ) return goFallback();
+    let ghlDisplayName = "";
+    let phoneForZoom = phoneRaw || "unknown";
+    let realEmail = "";
+    let contactId: string | undefined;
+    if (phoneRaw) {
+      try {
+        const contact = await withTimeout(findContactByPhone(phoneRaw), 8000);
+        if (contact) {
+          contactId = contact.id;
+          const fullContact = await getFullContactById(contact.id);
+          const contactToUse = fullContact || contact;
+          try {
+            ghlDisplayName = (await extractZoomDisplayName(contactToUse))?.trim() || "";
+          } catch {
+            ghlDisplayName = "";
+          }
+          phoneForZoom = (contact.phone || phoneRaw).trim();
+          realEmail = (contact.email || "").trim();
+        }
+      } catch {}
+    }
+    const display = pickDisplayName(ghlDisplayName, zoomNameFromForm);
+    const [firstRaw, ...restParts] = display.split(/\s+/);
+    const firstNameForZoom = sanitizeName(firstRaw) || "Guest";
+    let lastNameForZoom = sanitizeName(restParts.join(" "));
+    if (!lastNameForZoom) {
+      lastNameForZoom = EMPTY_LAST_NAME;
+    }
+    const email = ALWAYS_ALIAS_EMAIL
+      ? aliasEmailFor(phoneForZoom, contactId, display)
+      : (realEmail || aliasEmailFor(phoneForZoom, contactId, display));
+    const reg = await withTimeout(registerZoomRegistrantSmart({
+      webinarId,
+      occurrenceId: occ,
+      firstName: firstNameForZoom,
+      lastName: lastNameForZoom,
+      email,
+      phone: phoneForZoom
+    }), 5000);
+    const joinUrl = (reg as any)?.join_url;
+    if (!joinUrl) return goFallback();
+    return NextResponse.redirect(joinUrl, { status: 302 });
   } catch {
-    return null;
+    return goFallback();
   }
 }
