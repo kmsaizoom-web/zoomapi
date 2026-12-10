@@ -120,11 +120,17 @@ function buildPhoneSearchVariants(raw: string): string[] {
   const cands: string[] = [e164];
   if (e164.startsWith("+")) cands.push(e164.slice(1));
   if (digits) cands.push(digits);
-  if (/^\d{8}$/.test(digits)) {
-    cands.push(`852${digits}`);
-    cands.push(`+852${digits}`);
-    // 加入有空格的格式
-    cands.push(digits.slice(0, 4) + " " + digits.slice(4));
+
+  // 處理 8 位本地號碼
+  let local8 = "";
+  if (/^\d{8}$/.test(digits)) local8 = digits;
+  else if (/^852\d{8}$/.test(digits)) local8 = digits.slice(3);
+
+  if (local8) {
+    cands.push(local8);
+    cands.push(`852${local8}`);
+    cands.push(`+852${local8}`);
+    cands.push(local8.slice(0, 4) + " " + local8.slice(4));
   }
   return unique(cands).filter(Boolean);
 }
