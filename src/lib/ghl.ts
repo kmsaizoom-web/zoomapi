@@ -139,25 +139,43 @@ async function findByCorePhoneStrict(targetRaw: string): Promise<GhlContact | nu
   const normalizedTarget = normalizeToE164HK(targetRaw);
   if (!normalizedTarget) return null;
 
+  const token = process.env.GHL_PIT_TOKEN_CONTACTS;
+  if (!token) {
+    console.log("GHL_PIT_TOKEN_CONTACTS missing");
+    return null;
+  }
+
   const queries = buildPhoneSearchVariants(targetRaw);
   console.log("PHONE SEARCH queries:", queries);
-  const limitPerPage = 25;
-  const maxPagesPerQuery = 2;
+
+  const locationId = process.env.GHL_LOCATION_ID;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+    Version: "2021-07-28",
+  };
 
   for (const q of queries) {
-    for (let page = 1; page <= maxPagesPerQuery; page++) {
-      const data = await ghlGet("/v1/contacts/", { query: q, limit: limitPerPage, page });
-      const arr = pickContactsArray(data);
-      console.log(`Query "${q}" page ${page} returned ${arr.length} contacts`);
-      if (!arr.length) break;
+    try {
+      const url = `https://services.leadconnectorhq.com/contacts/?locationId=${locationId}&query=${encodeURIComponent(q)}&limit=20`;
+      const r = await fetch(url, { headers });
+      if (!r.ok) {
+        console.log("Search failed for", q, r.status);
+        continue;
+      }
+      const data = await r.json();
+      const arr = data.contacts || [];
+      console.log(`Query "${q}" returned ${arr.length} contacts`);
 
       for (const c of arr) {
         const phone = typeof c.phone === "string" ? c.phone : "";
         const norm = phone ? normalizeToE164HK(phone) : "";
-        console.log("  candidate phone:", phone, "->", norm);
-        if (norm && norm === normalizedTarget) return c;
+        if (norm && norm === normalizedTarget) {
+          return c;
+        }
       }
-      if (arr.length < limitPerPage) break;
+    } catch (e) {
+      console.log("Search error:", String(e));
     }
   }
   return null;
