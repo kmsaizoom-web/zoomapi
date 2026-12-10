@@ -2,12 +2,11 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 import { NextResponse } from "next/server";
-import { findContactByPhone, extractZoomDisplayName } from "@/lib/ghl";
+import { findContactByPhone, extractZoomDisplayName, getCustomFieldIdByKey } from "@/lib/ghl";
 import { listWebinarOccurrences, registerZoomRegistrantSmart } from "@/lib/zoom";
 type OccurrenceView = { webinarId: string; occurrenceId: string; startsAtIso: string };
 const ALWAYS_ALIAS_EMAIL = (process.env.ALWAYS_ALIAS_EMAIL || "").toLowerCase() === "true";
-// Use a zero-width space for empty last names so Zoom doesn't show a dash.
-const EMPTY_LAST_NAME = "\u200B"; // U+200B
+const EMPTY_LAST_NAME = "\u200B";
 function parseSession(s: string) {
   const [w, occ] = (s || "").split("|");
   return { webinarId: (w || "").trim(), occurrenceId: ((occ || "").trim() || null) };
@@ -37,18 +36,12 @@ function aliasEmailFor(phoneMaybe?: string, contactId?: string, nameVariant?: st
   const suf = nameVariant && nameVariant.trim() ? `-${tinyHash(nameVariant.trim())}` : "";
   return `noemail+${base}${suf}@example.com`;
 }
-/**
- * Improved sanitizer to remove quotes, dashes, and odd trailing punctuation
- */
 function sanitizeName(s: string, max = 96) {
   let x = (s || "").normalize("NFKC");
-  // Remove any wrapping quotes or dashes
   x = x.replace(/^["'“”‘’\-–—\s]+|["'“”‘’\-–—\s]+$/g, "");
-  // strip emails, long numbers, separators
   x = x.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
   x = x.replace(/\+?\d[\d\s\-()]{6,}/g, " ");
   x = x.split("@")[0].split("#")[0].split("|")[0];
-  // strip emojis & odd punct
   try { x = x.replace(/\p{Extended_Pictographic}/gu, ""); } catch {}
   x = x.replace(/[^\p{L}\p{N}\s\-'.]/gu, " ").replace(/\s+/g, " ").trim();
   if (x.length > max) x = x.slice(0, max);
@@ -61,12 +54,6 @@ function looksLikePlaceholder(v: string) {
   if (/^(null|undefined|na|n\/a)$/i.test(s)) return true;
   return false;
 }
-/**
- * Decide display name with robust fallback:
- *   1) GHL zoom_display_name
- *   2) form zoomName
- *   3) "Guest"
- */
 function pickDisplayName(ghlName?: string | null, formName?: string | null) {
   const c1 = sanitizeName((ghlName ?? "").trim());
   if (c1) return c1;
@@ -110,9 +97,10 @@ export async function GET(req: Request) {
     let phoneForZoom = phoneRaw || "unknown";
     let realEmail = "";
     let contactId: string | undefined;
+    let contact: any = null;
     if (phoneRaw) {
       try {
-        const contact = await withTimeout(findContactByPhone(phoneRaw), 3000);
+        contact = await withTimeout(findContactByPhone(phoneRaw), 3000);
         if (contact) {
           contactId = contact.id;
           try {
@@ -124,13 +112,25 @@ export async function GET(req: Request) {
           realEmail = (contact.email || "").trim();
         }
       } catch {
-        // GHL slow or failed: continue with the form name
+        // GHL slow or failed
       }
     }
+
+    // === DEBUG START ===
     console.log("=== NAME DEBUG ===");
-console.log("phoneRaw:", phoneRaw);
-console.log("ghlDisplayName:", JSON.stringify(ghlDisplayName));
-console.log("zoomNameFromForm:", JSON.stringify(zoomNameFromForm));
+    console.log("phoneRaw:", phoneRaw);
+    console.log("ghlDisplayName:", JSON.stringify(ghlDisplayName));
+    console.log("zoomNameFromForm:", JSON.stringify(zoomNameFromForm));
+    if (contact) {
+      console.log("contact.id:", contact.id);
+      console.log("customField length:", (contact.customField || contact.customFields || []).length);
+    } else {
+      console.log("contact: null");
+    }
+    const fieldId = await getCustomFieldIdByKey("contact.zoom_display_name");
+    console.log("zoom_display_name fieldId:", fieldId);
+    // === DEBUG END ===
+
     const display = pickDisplayName(ghlDisplayName, zoomNameFromForm);
     const [firstRaw, ...restParts] = display.split(/\s+/);
     const firstNameForZoom = sanitizeName(firstRaw) || "Guest";
