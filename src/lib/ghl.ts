@@ -190,29 +190,38 @@ const cfKeyToIdCache = new Map<string, string | null>();
 export async function getCustomFieldIdByKey(fieldKey: string): Promise<string | null> {
   if (cfKeyToIdCache.has(fieldKey)) return cfKeyToIdCache.get(fieldKey)!;
 
-  let page = 1;
-  const limit = 200;
-  let found: string | null = null;
+  const token = process.env.GHL_PIT_TOKEN_CONTACTS;
+  if (!token) return null;
 
-  while (page <= 30) {
-    const data = await ghlGet("/v1/custom-fields/", { limit, page });
-    const arr =
-      (Array.isArray((data as any)?.customFields) ? (data as any).customFields
-      : Array.isArray((data as any)?.fields) ? (data as any).fields
-      : Array.isArray((data as any)?.data) ? (data as any).data
-      : []) as Array<{ id?: string; name?: string; fieldKey?: string }>;
-    if (!arr.length) break;
+  const locationId = process.env.GHL_LOCATION_ID;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+    Version: "2021-07-28",
+  };
 
+  try {
+    const url = `https://services.leadconnectorhq.com/locations/${locationId}/customFields`;
+    const r = await fetch(url, { headers });
+    if (!r.ok) {
+      console.log("getCustomFieldIdByKey failed:", r.status);
+      return null;
+    }
+    const data = await r.json();
+    const arr = data.customFields || data.fields || [];
     for (const f of arr) {
       const key = (f.fieldKey || f.name || "").toString();
-      if (key === fieldKey) { found = f.id || null; break; }
+      if (key === fieldKey || key === fieldKey.replace("contact.", "")) {
+        const id = f.id || null;
+        cfKeyToIdCache.set(fieldKey, id);
+        return id;
+      }
     }
-    if (found || arr.length < limit) break;
-    page++;
+  } catch (e) {
+    console.log("getCustomFieldIdByKey error:", String(e));
   }
-
-  cfKeyToIdCache.set(fieldKey, found);
-  return found;
+  cfKeyToIdCache.set(fieldKey, null);
+  return null;
 }
 
 function valueToString(val: unknown): string {
