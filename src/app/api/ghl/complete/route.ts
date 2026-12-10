@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const revalidate = 0;
 import { NextResponse } from "next/server";
-import { findContactByPhone, extractZoomDisplayName, getFullContactById } from "@/lib/ghl";
+import { findContactByPhone, extractZoomDisplayName, getCustomFieldIdByKey, getFullContactById } from "@/lib/ghl";
 import { listWebinarOccurrences, registerZoomRegistrantSmart } from "@/lib/zoom";
 type OccurrenceView = { webinarId: string; occurrenceId: string; startsAtIso: string };
 const ALWAYS_ALIAS_EMAIL = (process.env.ALWAYS_ALIAS_EMAIL || "").toLowerCase() === "true";
@@ -98,12 +98,13 @@ export async function GET(req: Request) {
     let realEmail = "";
     let contactId: string | undefined;
     let contact: any = null;
+    let fullContact: any = null;
     if (phoneRaw) {
       try {
         contact = await withTimeout(findContactByPhone(phoneRaw), 8000);
         if (contact) {
           contactId = contact.id;
-          const fullContact = await getFullContactById(contact.id);
+          fullContact = await getFullContactById(contact.id);
           const contactToUse = fullContact || contact;
           try {
             ghlDisplayName = (await extractZoomDisplayName(contactToUse))?.trim() || "";
@@ -124,6 +125,14 @@ export async function GET(req: Request) {
     console.log("ghlDisplayName:", JSON.stringify(ghlDisplayName));
     console.log("zoomNameFromForm:", JSON.stringify(zoomNameFromForm));
     console.log("contact found:", !!contact);
+
+    // 新增 debug
+    if (fullContact) {
+      const fields = fullContact.customField || fullContact.customFields || [];
+      console.log("custom fields:", JSON.stringify(fields.map((f: any) => ({ id: f.id, value: f.value }))));
+    }
+    const fieldId = await getCustomFieldIdByKey("contact.zoom_display_name");
+    console.log("zoom_display_name fieldId:", fieldId);
 
     const display = pickDisplayName(ghlDisplayName, zoomNameFromForm);
     const [firstRaw, ...restParts] = display.split(/\s+/);
