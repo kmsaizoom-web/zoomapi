@@ -1,6 +1,6 @@
 // ============================================================
 // [出席計時] Zoom 課堂完結 webhook
-// 收到 webinar.ended / meeting.ended 後等 90 秒，再打 attendance API
+// 收到 webinar.ended / meeting.ended 後等 15 秒，再打 attendance API
 // Endpoint：https://zoom.hkwisekids.com/api/zoom/webhook
 // ============================================================
 export const dynamic = "force-dynamic";
@@ -37,7 +37,8 @@ export async function POST(req: Request) {
   if (json.event === "webinar.ended" || json.event === "meeting.ended") {
     const webinarId = String(json.payload?.object?.id || "");
     if (webinarId) {
-      await new Promise(r => setTimeout(r, 90_000));
+      // 等待 15 秒讓 Zoom 報告生成
+      await new Promise(r => setTimeout(r, 15_000));
       const url = `https://zoom.hkwisekids.com/api/ghl/attendance?webinarId=${encodeURIComponent(webinarId)}`;
       await fetch(url).catch(() => {});
     }
