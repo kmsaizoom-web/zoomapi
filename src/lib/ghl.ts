@@ -179,7 +179,16 @@ export async function updateContactCustomField(contactId: string, fieldKey: stri
   const fieldId = await getCustomFieldIdByKey(fieldKey);
   if (!fieldId) return false;
 
-  const body = { customField: [{ id: fieldId, value: String(value) }] };
+  // 使用新 API 推薦的格式
+  const body = {
+    customFields: [
+      {
+        id: fieldId,
+        field_value: String(value)
+      }
+    ]
+  };
+
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
